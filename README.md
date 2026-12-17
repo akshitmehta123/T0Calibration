@@ -1,89 +1,283 @@
-# AHDC T0 Calibration
+# AHDC T0 Calibration Tool
 
-This code computes the T0 timing calibration for the AHDC (ALERT Drift
-Chamber) wires from a HIPO data file. It reads the raw ADC hits, clusters
-them into tracks, fits the timing distribution of each wire, and reports
-the calibration quality per layer.
+## Overview
 
-## What the code does
+The **AHDC T0 Calibration Tool** is a Java-based application developed for extracting per-wire time-zero (T0) calibration values for the Alert High-Voltage Drift Chamber (AHDC) detector in the CLAS12 experiment.
 
-The pipeline is: **read banks → find hits → cluster hits → fit each wire →
-print results.** Everything runs headless — no windows, no canvases, no
-histograms are ever drawn to the screen. Histograms are used only
-internally as a tool to do the Gaussian fit.
+The application processes HIPO data files, constructs timing histograms for individual detector wires, identifies timing peaks, calculates timing offsets using two different methods, and exports the resulting calibration tables in a CCDB-compatible text format.
 
-Step by step, for every event in the HIPO file:
+A graphical user interface (GUI) is provided to simplify input file selection, output directory selection, calibration execution, and monitoring of the processing progress.
 
-1. **Hit extraction** — Reads the `AHDC::adc` bank for raw hits and the
-   `AHDC::hits` bank for which hits the official tracking used. Each hit's
-   wire position is projected onto the plane at the event's vertex Z
-   (`REC::Particle`), and hits from bad waveforms are dropped.
-2. **Clustering** — Groups hits into candidate tracks based on timing,
-   angular (phi), and spatial-distance consistency. Only clusters that hit
-   enough wires across enough superlayers are kept.
-3. **Histogram filling** — For every wire, the timing (`leadingEdgeTime -
-   startTime`) of every hit belonging to an accepted cluster is filled into
-   a per-wire histogram, after quality cuts on ADC, pedestal, and
-   time-over-threshold.
-4. **Fitting** — Each wire's histogram is fit with a Gaussian on top of a
-   flat background, seeded from the histogram's own peak. Fits that don't
-   meet quality checks (peak shift, sigma range, amplitude, background)
-   are rejected and excluded from the results.
-5. **Summary** — For each detector layer, the code computes the **mean
-   T0**, the **RMS of T0** across that layer's wires, and the **percentage
-   of that layer's wires with an accepted fit.** These three numbers per
-   layer are the only thing printed.
+## Features
 
-The code is organized into six clearly labeled sections inside a single
-file (`T0Calibration.java`) so that any one piece — the clustering
-algorithm, the fitting logic, etc. — can be read and pulled out on its own
-without needing the rest of the file.
+- **Graphical User Interface:** Select input HIPO files and output directories through a Java Swing interface.
+- **Detector Geometry Initialization:** Loads AHDC detector geometry using the CLAS12 geometry framework and `DatabaseConstantProvider`.
+- **Geometry Caching:** Precomputes and caches wire geometry to reduce repeated detector geometry calculations and improve processing performance.
+- **HIPO Data Processing:** Reads AHDC detector information from HIPO event files.
+- **Hit Selection:** Applies ADC, pedestal, and time-over-threshold (TOT) requirements to select suitable detector hits.
+- **Cluster Reconstruction:** Groups geometrically and temporally compatible hits into candidate clusters.
+- **Per-Wire Timing Histograms:** Constructs timing distributions for individual AHDC wires.
+- **Peak Identification:** Uses histogram smoothing and parabolic interpolation to estimate timing peak positions.
+- **75% Leading-Edge Method:** Determines the rising-edge crossing corresponding to 75% of the smoothed peak height.
+- **Dual T0 Extraction:** Generates two independent T0 calibration tables using different timing definitions.
+- **Progress Monitoring:** Displays processing messages and progress information in the GUI.
 
-## Output
+## Calibration Methods
 
-Running the code prints a table like this:
+Two independent methods are used to determine the T0 values for each detector wire.
 
+### 1. Peak-Based Method
 
-==================================================
-              T0 FIT SUMMARY
-==================================================
-Total wires tested = 377
-Accepted fits      = 327
-Rejected fits      = 50
+The first method determines the timing peak of the wire's timing distribution.
 
-Layer | MeanT0(ns) | RMS(ns) | %WiresFit
-   11 |    164.000 |  16.452 |      51.1
-   21 |    165.692 |  11.645 |      46.4
-   ...
+The procedure is:
 
+1. Construct the timing histogram for each wire.
+2. Smooth the histogram using a three-bin moving average.
+3. Identify the maximum of the smoothed distribution within the search interval.
+4. Estimate the peak position using parabolic interpolation around the maximum.
+5. Apply the timing offset.
 
-All internal library log/console noise (from the HIPO reader and the
-Minuit fitter) is suppressed, so this table is the only substantial output.
+The final calibration value is calculated as:
 
-## How to use it
+\[
+T_0^{\mathrm{peak}} = T_{\mathrm{peak}} - 60\ \mathrm{ns}
+\]
 
-1. Open `T0Calibration.java` and edit the `HIPO_FILE` constant near the
-   top of the class to point at the `.hipo` file you want to run over.
-   
+### 2. 75% Leading-Edge Method
 
-  
-   private static final String HIPO_FILE = "/path/to/your/file.hipo";
-   
-   
+The second method determines the rising-edge crossing at 75% of the smoothed peak height.
 
-2. Compile and run it like any other class in this analysis package, e.g.:
+The procedure is:
 
-  
-   java org.clas.modules.analysis.T0Calibration
-  
+1. Smooth the timing histogram using a three-bin moving average.
+2. Identify the maximum of the smoothed distribution.
+3. Calculate 75% of the peak height.
+4. Find the rising-edge crossing corresponding to this height.
+5. Interpolate between adjacent histogram bins to obtain the crossing position.
+6. Apply the timing offset.
 
-3. Read the printed summary table for the mean T0, RMS, and percent of
-   wires fit per layer.
+The final calibration value is calculated as:
 
-## Tuning
+\[
+T_0^{75\%} = T_{75\%} - 40\ \mathrm{ns}
+\]
 
-All of the cuts and thresholds used by the clustering and fitting logic
-are declared as named constants at the top of the class (quality cuts,
-clustering windows, fit search ranges, quality-check tolerances). Change
-these directly rather than hunting for magic numbers elsewhere in the file.
+Both methods are applied independently to the wire timing distributions.
 
+## Detector and Data Selection
+
+The current implementation uses the following selection requirements:
+
+| Parameter | Requirement |
+|---|---|
+| Minimum cluster hits | 7 |
+| Minimum superlayers | 4 |
+| Timing histogram bins | 200 |
+| Timing histogram range | 0–800 ns |
+| Peak search range | 150–500 ns |
+| Accepted peak width (sigma) | 3–100 ns |
+| ADC | Greater than 500 |
+| Pedestal | Less than 300 |
+| TOT | Greater than 1 |
+| Excluded waveform types | 3, 4, and 5 |
+| Maximum cluster timing difference | 150 ns |
+| Maximum angular difference | 25 degrees |
+| Maximum candidate distance | 20 mm |
+
+The program uses the following HIPO banks:
+
+- `AHDC::adc`
+- `REC::Event`
+- `REC::Particle` (when available)
+
+The event start time is obtained from `REC::Event`, while the reconstructed vertex position is obtained from `REC::Particle` when available.
+
+The timing quantity used for the histograms is:
+
+\[
+t = \mathrm{LeadTime} - \mathrm{StartTime}
+\]
+
+## Output Files
+
+For an input HIPO file named:
+
+`example.hipo`
+
+The application generates two calibration tables in the selected output directory.
+
+| Output file | Calibration method |
+|---|---|
+| `example_T0_peakMinus60.txt` | Peak position − 60 ns |
+| `example_T0_75percentMinus40.txt` | 75% leading-edge crossing − 40 ns |
+
+Each table contains the following columns:
+
+```text
+#& sector layer component t0 dt0 extra1 extra2 chi2ndf
+```
+
+The columns represent:
+
+- `sector`: AHDC sector number.
+- `layer`: Detector layer identifier.
+- `component`: Wire number within the layer.
+- `t0`: Extracted time-zero calibration value.
+- `dt0`: Uncertainty field.
+- `extra1`: Additional calibration field.
+- `extra2`: Additional calibration field.
+- `chi2ndf`: Chi-square per degree of freedom.
+
+In the current implementation, the additional fields are initialized to zero.
+
+**Note:** The output filenames above describe the intended naming convention. The current Java source still contains the older filename suffixes `peakMinus50` and `75percentMinus35`; update those strings in the source code to match the actual offsets of 60 ns and 40 ns.
+
+## Software Requirements
+
+The application depends on the CLAS12 software environment.
+
+Required components include:
+
+- Java Development Kit (JDK).
+- CLAS12 coatjava libraries.
+- HIPO data I/O libraries.
+- GROOT histogramming and fitting libraries.
+- CLAS12 detector geometry libraries.
+- CLAS12 CCDB utilities.
+
+Important Java packages used include:
+
+```java
+org.jlab.io.hipo
+org.jlab.io.base
+org.jlab.groot.data
+org.jlab.groot.math
+org.jlab.geom.detector.alert.AHDC
+org.jlab.detector.calib.utils
+```
+
+A standard Java installation alone is insufficient because the application requires the CLAS12-specific libraries and detector geometry.
+
+## Project Structure
+
+The Java source belongs to the following package:
+
+```java
+package org.clas.modules.analysis;
+```
+
+A suggested project structure is:
+
+```text
+AHDC_T0_Calibration/
+│
+├── README.md
+│
+└── src/
+    └── org/
+        └── clas/
+            └── modules/
+                └── analysis/
+                    └── AHDC_T0_Calibration_Tool2.java
+```
+
+The directory structure should match the package declaration in the Java source.
+
+## How to Run
+
+### Step 1: Set Up the CLAS12 Environment
+
+Make sure the CLAS12 coatjava environment is installed and configured.
+
+The required CLAS12 libraries must be available in the project's classpath.
+
+### Step 2: Add the Java Source
+
+Place:
+
+```text
+AHDC_T0_Calibration_Tool2.java
+```
+
+inside:
+
+```text
+org/clas/modules/analysis/
+```
+
+### Step 3: Compile the Application
+
+Compile the Java source using the CLAS12 libraries and dependencies configured in your environment.
+
+The exact compilation command depends on your CLAS12 installation and project configuration.
+
+### Step 4: Launch the Application
+
+Run the main class:
+
+```text
+org.clas.modules.analysis.AHDC_T0_Calibration_Tool2
+```
+
+The AHDC T0 Calibration Tool GUI will appear.
+
+### Step 5: Select the Input File
+
+Click **Browse** next to the input HIPO file field and select the desired `.hipo` file.
+
+### Step 6: Select the Output Directory
+
+Choose the directory where the calibration tables should be saved.
+
+### Step 7: Run Calibration
+
+Click:
+
+**Run Calibration and Export CCDB Tables**
+
+The application will:
+
+1. Initialize the wire histograms.
+2. Process the HIPO events.
+3. Apply hit selection requirements.
+4. Reconstruct candidate clusters.
+5. Fill per-wire timing histograms.
+6. Determine timing peaks.
+7. Calculate T0 values using both methods.
+8. Export the calibration tables.
+
+Processing messages are displayed in the application log.
+
+Large HIPO files may require several hours to process, depending on the dataset and available computing resources.
+
+## Performance Optimization
+
+To improve processing efficiency, the application precomputes AHDC wire geometry before processing events.
+
+The geometry information is stored in a cache, allowing the program to retrieve wire endpoint coordinates without repeatedly traversing the detector geometry hierarchy.
+
+This is particularly useful when processing large HIPO datasets containing millions of events.
+
+The application also uses `SwingWorker` to execute the calibration process in the background, keeping the graphical interface responsive during processing.
+
+## Important Implementation Notes
+
+- The current source skips wires that fail the peak-quality requirements.
+- A mean/median fallback T0 value for rejected or insufficient-statistics wires is not currently implemented.
+- The current histogram entry check uses `entries < 0.0`, which does not establish a meaningful minimum-hit requirement. A positive threshold should be implemented if a minimum number of entries is required.
+- The 75% leading-edge method is evaluated only after the peak-quality checks pass.
+- The output filename suffixes and GUI description should be updated to reflect the current 60 ns and 40 ns offsets.
+- The exported calibration tables should be validated before being used as final detector calibration constants.
+
+## Author and Project
+
+**Project:** AHDC T0 Calibration Tool  
+**Experiment:** CLAS12  
+**Detector:** Alert High-Voltage Drift Chamber (AHDC)  
+**Language:** Java  
+**Application:** Java Swing GUI
+
+## License
+
+License and redistribution terms should be established according to the applicable university, research group, and CLAS12 collaboration requirements before public distribution.
